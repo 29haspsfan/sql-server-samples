@@ -1,6 +1,6 @@
 ## Sample details
 
-Please visit the [Python on Windows tutorial](https://www.microsoft.com/en-us/sql-server/developer-get-started/php/windows/az) to run through the sample in full with more detail.
+Please visit the [Python on Windows tutorial](https://learn.microsoft.com/en-us/azure/azure-sql/database/connect-query-python) to run through the sample in full with more detail.
 
 <a name=disclaimers></a>
 

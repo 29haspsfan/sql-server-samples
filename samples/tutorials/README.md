@@ -7,7 +7,6 @@ Contains samples that show how to connect to Microsoft SQL databases, including 
 * F#
 * Java
 * Node.js
-* PHP
 * Python
 * Ruby
 
