@@ -106,6 +106,24 @@ class Repos:
     def tracked(self, ref: str = "HEAD") -> list[str]:
         return self.git(self.clone, "ls-tree", "-r", "--name-only", ref).splitlines()
 
+    def fake_gh(self) -> tuple[dict[str, str], Path]:
+        """An env whose `gh` logs each call to a file and succeeds, except `auth status` without
+        `--hostname github.com`, which fails as it does when some other host's login is broken."""
+        bindir = self.root / "fake-bin"
+        bindir.mkdir(exist_ok=True)
+        log = self.root / "gh-calls.log"
+        gh = bindir / "gh"
+        gh.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "args = sys.argv[1:]\n"
+            "if args[:2] == ['auth', 'status'] and 'github.com' not in args:\n"
+            "    sys.exit(1)\n"
+        )
+        gh.chmod(0o755)
+        return dict(self.env, PATH=f"{bindir}{os.pathsep}{self.env['PATH']}"), log
+
     def run(self, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> Result:
         proc = subprocess.run(
             [sys.executable, str(SCRIPT), *args],

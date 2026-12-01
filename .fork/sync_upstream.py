@@ -59,8 +59,10 @@ def ensure_clean(root: Path) -> None:
 def ensure_gh(root: Path) -> None:
     if shutil.which("gh") is None:
         raise BadState("gh (the GitHub CLI) is not on PATH; it opens the pull request")
-    if subprocess.run(["gh", "auth", "status"], check=False, cwd=root, capture_output=True).returncode != 0:
-        raise BadState("gh is not logged in; run gh auth login")
+    # Only github.com's active account matters: a broken login on another host must not block a sync.
+    status = ["gh", "auth", "status", "--hostname", "github.com", "--active"]
+    if subprocess.run(status, check=False, cwd=root, capture_output=True).returncode != 0:
+        raise BadState("gh is not logged in to github.com; run gh auth login")
 
 
 def repo_root() -> Path:
@@ -162,10 +164,25 @@ def merge_into_sync_branch(root: Path) -> tuple[str, list[str]]:
     merge = git(root, "merge", "--no-ff", "--no-commit", "refs/remotes/upstream/master", check=False)
     conflicts = unmerged(root)
     if merge.returncode != 0 and not conflicts:
+        # git refused to start the merge (an untracked file in the way, say): leave no sync branch behind, so
+        # the run can simply be repeated once the cause is fixed.
+        git(root, "checkout", "--quiet", "-")
+        git(root, "branch", "--quiet", "-D", branch)
         raise BadState(f"git merge failed:\n{(merge.stderr or merge.stdout).strip()}")
     matched = set(excluded(root))
     remove(root, [path for path in conflicts if path in matched])
     return branch, [path for path in conflicts if path not in matched]
+
+
+def holds_unsynced_merge(root: Path, branch: str) -> bool:
+    """True on a sync branch whose committed merge brought in upstream commits that my-samples does not have yet.
+
+    A stale sync branch (already merged, or with its merge aborted) is not one: the run starts a fresh sync.
+    """
+    if not branch.startswith(SYNC_PREFIX) or ref_exists(root, "MERGE_HEAD"):
+        return False
+    merged = git(root, "merge-base", "HEAD", "refs/remotes/upstream/master").stdout.strip()
+    return not is_ancestor(root, merged, f"refs/remotes/origin/{BASE}")
 
 
 def open_pull_request(root: Path, dry_run: bool, fork: str, branch: str) -> None:
@@ -195,12 +212,12 @@ def sync(root: Path, dry_run: bool) -> int:
     if not dry_run:
         ensure_gh(root)
 
+    mirror_master(root, dry_run)
     branch = git(root, "branch", "--show-current").stdout.strip()
-    if branch.startswith(SYNC_PREFIX) and not ref_exists(root, "MERGE_HEAD"):
-        # The rerun after a person resolved a conflict and committed the merge: skip steps 4 to 7.
+    if holds_unsynced_merge(root, branch):
+        # A sync merge already on this branch (a person resolved a conflict, or a dry run made it): finish it.
         commit_removal(root, "chore: remove excluded files after the upstream merge", merging=False)
     else:
-        mirror_master(root, dry_run)
         if is_ancestor(root, "refs/remotes/upstream/master", f"refs/remotes/origin/{BASE}"):
             print(f"{BASE} is already up to date with upstream/master")
             return 0

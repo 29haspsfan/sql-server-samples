@@ -4,6 +4,7 @@ Every test starts from the real-life shape: the fork's `master` mirrors upstream
 one commit that adds the list and deletes the PHP sample.
 """
 
+import json
 import os
 import shutil
 import unittest
@@ -15,7 +16,7 @@ PATTERNS = "*.php\n/samples/php/\n"
 OLD_PHP = "samples/php/old.php"
 
 
-class SyncTest(RepoTestCase):
+class ForkTestCase(RepoTestCase):
     def setUp(self) -> None:
         super().setUp()
         repos = self.repos
@@ -39,6 +40,8 @@ class SyncTest(RepoTestCase):
         result = self.repos.run("--check")
         self.assertEqual((result.code, result.out), (0, ""), result.err)
 
+
+class SyncTest(ForkTestCase):
     def test_a_new_php_file_from_upstream_is_removed(self) -> None:
         self.repos.commit_upstream({"samples/new.php": "<?php\n", "samples/keep.md": "two\n"})
 
@@ -194,6 +197,84 @@ class SyncTest(RepoTestCase):
         self.assertIn("git push origin refs/remotes/upstream/master:refs/heads/master", result.out)
         self.assertIn(f"git push -u origin {self.branch}", result.out)
         self.assertIn("gh pr create --repo tester/sql-server-samples --base my-samples", result.out)
+
+
+class RealRunTest(ForkTestCase):
+    """Runs without --dry-run against a fake gh, and the sequences a person meets across several runs."""
+
+    def gh_calls(self, log) -> list[list[str]]:
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def assert_pr_opened(self, log) -> None:
+        creates = [call for call in self.gh_calls(log) if call[:2] == ["pr", "create"]]
+        self.assertEqual(len(creates), 1, self.gh_calls(log))
+        flags = " ".join(creates[0])
+        self.assertIn("--repo tester/sql-server-samples --base my-samples", flags)
+        self.assertIn(f"--head {self.current_branch()}", flags)
+
+    def test_a_real_run_mirrors_master_pushes_the_branch_and_opens_the_pr(self) -> None:
+        env, log = self.repos.fake_gh()
+        self.repos.commit_upstream({"samples/new.php": "<?php\n"})
+
+        result = self.repos.run(env=env)
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(self.repos.rev(self.repos.fork, "master"), self.repos.rev(self.repos.upstream, "master"))
+        self.assertEqual(self.repos.rev(self.repos.fork, self.branch), self.repos.rev(self.repos.clone, "HEAD"))
+        self.assert_pr_opened(log)
+
+    def test_a_real_run_after_a_dry_run_still_mirrors_master(self) -> None:
+        env, log = self.repos.fake_gh()
+        self.repos.commit_upstream({"samples/new.php": "<?php\n"})
+        self.assertEqual(self.repos.run("--dry-run").code, 0)
+
+        result = self.repos.run(env=env)
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(self.repos.rev(self.repos.fork, "master"), self.repos.rev(self.repos.upstream, "master"))
+        self.assert_pr_opened(log)
+
+    def test_a_later_sync_from_an_old_merged_sync_branch_merges_the_new_upstream_commits(self) -> None:
+        repos = self.repos
+        repos.commit_upstream({"samples/keep.md": "two\n"})
+        repos.git(repos.clone, "fetch", "-q", "--all")
+        repos.git(repos.clone, "switch", "-q", "-c", "chore/sync-upstream-2000-01-01", "origin/my-samples")
+        repos.git(repos.clone, "merge", "-q", "--no-ff", "-m", "old sync", "upstream/master")
+        repos.push_clone("my-samples")
+        repos.commit_upstream({"samples/new.php": "<?php\n", "samples/keep.md": "three\n"})
+
+        result = repos.run("--dry-run")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(self.current_branch(), self.branch)
+        self.assert_merged_upstream()
+        self.assertEqual((repos.clone / "samples/keep.md").read_text(), "three\n")
+        self.assertNotIn("samples/new.php", repos.tracked())
+
+    def test_a_merge_git_refuses_leaves_no_sync_branch_behind(self) -> None:
+        self.repos.commit_upstream({"samples/new.md": "upstream\n"})
+        (self.repos.clone / "samples/new.md").write_text("local, untracked\n")
+
+        refused = self.repos.run("--dry-run")
+        (self.repos.clone / "samples/new.md").unlink()
+        retried = self.repos.run("--dry-run")
+
+        self.assertEqual(refused.code, 2, refused.err)
+        self.assertEqual(retried.code, 0, retried.err)
+        self.assert_merged_upstream()
+
+    def test_a_rerun_after_an_aborted_merge_exits_2_naming_the_branch(self) -> None:
+        self.repos.commit_clone({"samples/keep.md": "fork\n"})
+        self.repos.push_clone()
+        self.repos.commit_upstream({"samples/keep.md": "upstream\n"})
+        self.assertEqual(self.repos.run("--dry-run").code, 1)
+        self.repos.git(self.repos.clone, "merge", "--abort")
+
+        result = self.repos.run("--dry-run")
+
+        self.assertEqual(result.code, 2, result.out)
+        self.assertIn(self.branch, result.err)
+        self.assertNotIn("gh pr create", result.out)
 
 
 if __name__ == "__main__":
