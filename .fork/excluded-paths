@@ -1,0 +1,8 @@
+/samples/development-frameworks/laravel/
+/samples/tutorials/php/
+/samples/tutorials/AzureSqlGettingStartedSamples/php/
+*.php
+*.phtml
+/composer.json
+/composer.lock
+/phpcs.xml.dist
