@@ -72,7 +72,7 @@ class Repos:
         self._tmp.cleanup()
 
     def git(self, cwd: Path, *args: str, check: bool = True) -> str:
-        proc = subprocess.run(["git", *args], cwd=cwd, env=self.env, capture_output=True, text=True)
+        proc = subprocess.run(["git", *args], check=False, cwd=cwd, env=self.env, capture_output=True, text=True)
         if check and proc.returncode != 0:
             raise AssertionError(f"git {' '.join(args)} failed in {cwd}:\n{proc.stdout}{proc.stderr}")
         return proc.stdout
@@ -109,6 +109,7 @@ class Repos:
     def run(self, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> Result:
         proc = subprocess.run(
             [sys.executable, str(SCRIPT), *args],
+            check=False,
             cwd=cwd or self.clone,
             env=env or self.env,
             capture_output=True,
