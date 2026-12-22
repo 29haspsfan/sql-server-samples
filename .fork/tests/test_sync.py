@@ -8,9 +8,8 @@ import json
 import os
 import shutil
 import unittest
-from datetime import date
 
-from repos import LIST, RepoTestCase
+from repos import LIST, TODAY, RepoTestCase
 
 PATTERNS = "*.php\n/samples/php/\n"
 OLD_PHP = "samples/php/old.php"
@@ -26,7 +25,7 @@ class ForkTestCase(RepoTestCase):
         repos.git(repos.clone, "reset", "-q", "--hard", "origin/my-samples")
         repos.commit_clone({LIST: PATTERNS, OLD_PHP: None}, "remove php")
         repos.push_clone()
-        self.branch = f"chore/sync-upstream-{date.today().isoformat()}"
+        self.branch = f"chore/sync-upstream-{TODAY}"
 
     def current_branch(self) -> str:
         return self.repos.git(self.repos.clone, "branch", "--show-current").strip()
@@ -133,6 +132,33 @@ class SyncTest(ForkTestCase):
         self.assertEqual(result.code, 2)
         self.assertIn("microsoft", result.err)
 
+    def test_a_push_url_owned_by_microsoft_exits_2(self) -> None:
+        # The https form: the test clone maps the ssh one to a local path.
+        microsoft = "https://github.com/microsoft/sql-server-samples.git"
+        settings = {
+            "remote.origin.pushurl": microsoft,
+            f"url.{microsoft}.pushInsteadOf": "git@github.com:tester/sql-server-samples.git",
+        }
+        for key, value in settings.items():
+            with self.subTest(key):
+                self.repos.git(self.repos.clone, "config", key, value)
+
+                result = self.repos.run("--dry-run")
+
+                self.repos.git(self.repos.clone, "config", "--unset", key)
+                self.assertEqual(result.code, 2, result.err)
+                self.assertIn("microsoft", result.err)
+
+    def test_without_git_exits_2_with_a_message(self) -> None:
+        bindir = self.repos.root / "empty-bin"
+        bindir.mkdir()
+
+        result = self.repos.run("--check", env=dict(self.repos.env, PATH=str(bindir)))
+
+        self.assertEqual(result.code, 2, result.err)
+        self.assertIn("sync_upstream: ", result.err)
+        self.assertNotIn("Traceback", result.err)
+
     def test_a_non_github_origin_exits_2(self) -> None:
         self.repos.git(self.repos.clone, "config", "remote.origin.url", str(self.repos.fork))
 
@@ -172,6 +198,16 @@ class SyncTest(ForkTestCase):
 
         self.assertEqual(result.code, 2)
         self.assertIn(self.branch, result.err)
+
+    def test_a_sync_branch_only_on_origin_exits_2(self) -> None:
+        self.repos.push_clone(self.branch)
+        self.repos.commit_upstream({"samples/keep.md": "two\n"})
+
+        result = self.repos.run("--dry-run")
+
+        self.assertEqual(result.code, 2, result.out)
+        self.assertIn(self.branch, result.err)
+        self.assertEqual(self.current_branch(), "my-samples")
 
     def test_without_gh_exits_2_before_any_push(self) -> None:
         bindir = self.repos.root / "bin"
@@ -222,6 +258,28 @@ class RealRunTest(ForkTestCase):
         self.assertEqual(self.repos.rev(self.repos.fork, "master"), self.repos.rev(self.repos.upstream, "master"))
         self.assertEqual(self.repos.rev(self.repos.fork, self.branch), self.repos.rev(self.repos.clone, "HEAD"))
         self.assert_pr_opened(log)
+
+    def test_a_logged_out_gh_exits_2_before_any_push(self) -> None:
+        env, _ = self.repos.fake_gh(logged_in=False)
+        self.repos.commit_upstream({"samples/keep.md": "two\n"})
+        fork_master = self.repos.rev(self.repos.fork, "master")
+
+        result = self.repos.run(env=env)
+
+        self.assertEqual(result.code, 2, result.out)
+        self.assertIn("not logged in", result.err)
+        self.assertEqual(self.repos.rev(self.repos.fork, "master"), fork_master)
+
+    def test_a_finishing_rerun_names_the_merged_commit_not_the_newer_upstream_tip(self) -> None:
+        self.repos.commit_upstream({"samples/keep.md": "two\n"})
+        self.assertEqual(self.repos.run("--dry-run").code, 0)
+        merged = self.repos.git(self.repos.upstream, "rev-parse", "--short", "master").strip()
+        self.repos.commit_upstream({"samples/keep.md": "three\n"})
+
+        result = self.repos.run("--dry-run")
+
+        self.assertEqual(result.code, 0, result.err)
+        self.assertIn(f"`upstream/master` ({merged})", result.out)
 
     def test_a_real_run_after_a_dry_run_still_mirrors_master(self) -> None:
         env, log = self.repos.fake_gh()
