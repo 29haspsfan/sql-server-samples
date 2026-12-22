@@ -19,6 +19,18 @@ SCRIPT = Path(__file__).resolve().parents[1] / "sync_upstream.py"
 FORK_URL = "git@github.com:tester/sql-server-samples.git"
 UPSTREAM_URL = "git@github.com:microsoft/sql-server-samples.git"
 LIST = ".fork/excluded-paths"
+TODAY = "2001-02-03"
+# Runs the script with its date pinned, so a test that crosses midnight still knows the sync branch's name.
+PINNED_RUN = f"""
+import datetime, runpy, sys
+class PinnedDate(datetime.date):
+    @classmethod
+    def today(cls):
+        return cls.fromisoformat({TODAY!r})
+datetime.date = PinnedDate
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 
 
 @dataclass
@@ -106,9 +118,10 @@ class Repos:
     def tracked(self, ref: str = "HEAD") -> list[str]:
         return self.git(self.clone, "ls-tree", "-r", "--name-only", ref).splitlines()
 
-    def fake_gh(self) -> tuple[dict[str, str], Path]:
+    def fake_gh(self, logged_in: bool = True) -> tuple[dict[str, str], Path]:
         """An env whose `gh` logs each call to a file and succeeds, except `auth status` without
-        `--hostname github.com`, which fails as it does when some other host's login is broken."""
+        `--hostname github.com`, which fails as it does when some other host's login is broken. With
+        `logged_in=False` every `auth status` fails."""
         bindir = self.root / "fake-bin"
         bindir.mkdir(exist_ok=True)
         log = self.root / "gh-calls.log"
@@ -118,7 +131,7 @@ class Repos:
             "import json, sys\n"
             f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
             "args = sys.argv[1:]\n"
-            "if args[:2] == ['auth', 'status'] and 'github.com' not in args:\n"
+            f"if args[:2] == ['auth', 'status'] and ('github.com' not in args or not {logged_in}):\n"
             "    sys.exit(1)\n"
         )
         gh.chmod(0o755)
@@ -126,7 +139,7 @@ class Repos:
 
     def run(self, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> Result:
         proc = subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
+            [sys.executable, "-c", PINNED_RUN, str(SCRIPT), *args],
             check=False,
             cwd=cwd or self.clone,
             env=env or self.env,

@@ -46,8 +46,11 @@ def fork_repo(root: Path) -> str:
     if not match:
         raise BadState(f"origin is not a GitHub repository: {url or '(no remote.origin.url)'}")
     owner, name = match.groups()
-    if owner.lower() == "microsoft":
-        raise BadState(f"origin is {owner}/{name}; this script only writes to your own fork")
+    # A push follows pushurl and pushInsteadOf, which the raw URL does not show, so check where it would really go.
+    for target in [url, *git(root, "remote", "get-url", "--push", "--all", "origin").stdout.splitlines()]:
+        found = GITHUB.fullmatch(target)
+        if found and found[1].lower() == "microsoft":
+            raise BadState(f"origin points at {target}; this script only writes to your own fork")
     return f"{owner}/{name}"
 
 
@@ -187,9 +190,11 @@ def holds_unsynced_merge(root: Path, branch: str) -> bool:
 
 def open_pull_request(root: Path, dry_run: bool, fork: str, branch: str) -> None:
     """Step 10: push the sync branch and open its pull request on the fork, never on upstream."""
-    upstream_tip = git(root, "rev-parse", "--short", "refs/remotes/upstream/master").stdout.strip()
+    # Not upstream's tip: on a finishing rerun upstream may have moved on since the merge.
+    merge_base = git(root, "merge-base", "HEAD", "refs/remotes/upstream/master").stdout.strip()
+    merged = git(root, "rev-parse", "--short", merge_base).stdout.strip()
     body = (
-        f"Merges `upstream/master` ({upstream_tip}) into `{BASE}` and removes what `{LIST}` matches.\n\n"
+        f"Merges `upstream/master` ({merged}) into `{BASE}` and removes what `{LIST}` matches.\n\n"
         "Merge this with a merge commit. A squash or rebase drops upstream as a parent, so the next sync would "
         "merge the same commits again and repeat every conflict."
     )
@@ -263,6 +268,9 @@ def main(argv: list[str] | None = None) -> int:
         return sync(root, dry_run=args.dry_run)
     except BadState as error:
         print(f"sync_upstream: {error}", file=sys.stderr)
+        return 2
+    except Exception as error:  # noqa: BLE001 - uncaught, it would exit 1: a failed check or a conflict
+        print(f"sync_upstream: unexpected {type(error).__name__}: {error}", file=sys.stderr)
         return 2
 
 

@@ -62,7 +62,8 @@ and open the pull request, or `git switch my-samples` and `git branch -D` the sy
 | 2    | Bad state or input                           | Fix what the message names, then run it again        |
 
 Exit 2 names one of: uncommitted changes, a `master` changed by hand, no `my-samples` on the fork, `gh` missing or
-not logged in, today's sync branch already existing, or an `origin` that is not this fork.
+not logged in, today's sync branch already existing, or an `origin` that is not this fork. Any unexpected error, such
+as `git` missing, also exits 2.
 
 A conflict on an excluded file is settled automatically by deleting it. Any other conflict stops the script with exit
 1, the conflicted paths printed and the merge left in progress. Resolve those files, `git add` them, `git commit`,
@@ -81,7 +82,8 @@ matches; `git rm` those files, then open a pull request into `my-samples`. Every
 ## Safety
 
 - The clone's `upstream` remote has the push URL `DISABLED-read-only-upstream`, so a push to it fails.
-- The script reads the fork from `remote.origin.url` and refuses to run if that names `microsoft`.
+- The script reads the fork from `remote.origin.url` and refuses to run if that, or any URL a push to `origin` would
+  use, names `microsoft`.
 - On a fork, `gh pr create` opens the pull request against the parent repository unless told otherwise. The script
   always passes `--repo <this fork> --base my-samples`; do the same by hand.
 
